@@ -32,13 +32,36 @@ export function clamp(n: number, a: number, b: number) {
   return Math.max(a, Math.min(b, n));
 }
 
-export function shade(hex: string, amt: number) {
+function hexRgb(hex: string) {
   const n = hex.replace("#", "");
-  const num = parseInt(n.length === 3 ? n.split("").map((c) => c + c).join("") : n, 16);
-  const r = clamp(((num >> 16) & 255) + amt, 0, 255);
-  const g = clamp(((num >> 8) & 255) + amt, 0, 255);
-  const b = clamp((num & 255) + amt, 0, 255);
+  const full = n.length === 3 ? n.split("").map((c) => c + c).join("") : n;
+  const num = parseInt(full, 16);
+  if (!Number.isFinite(num)) return null;
+  return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
+}
+
+export function shade(hex: string, amt: number) {
+  const rgb = hexRgb(hex);
+  if (!rgb) return hex;
+  const r = clamp(rgb.r + amt, 0, 255);
+  const g = clamp(rgb.g + amt, 0, 255);
+  const b = clamp(rgb.b + amt, 0, 255);
   return `rgb(${r},${g},${b})`;
+}
+
+/** Pick black or white ink that stays readable on a fill color. */
+export function inkOn(hex: string) {
+  const rgb = hexRgb(hex);
+  if (!rgb) return "#0a0c10";
+  const lin = (c: number) => {
+    const s = c / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  const L = 0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b);
+  const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  const dark = 0.013;
+  const light = 0.96;
+  return contrast(L, dark) >= contrast(L, light) ? "#0a0c10" : "#f8fafc";
 }
 
 export function roundRect(
@@ -75,10 +98,16 @@ export function makeBody(
     frictionAir: def.sticky ? 0.04 : 0.012,
     label: kind,
   };
-  if (def.shape === "rect" || kind === "brick" || kind === "worry") {
-    body = Bodies.rectangle(x, y, def.radius * 1.7, def.radius * 1.15, {
+  if (def.shape === "soft") {
+    // Match the rounded rectangle drawn on the canvas (width 1.9r, height 1.4r).
+    body = Bodies.rectangle(x, y, def.radius * 1.9, def.radius * 1.4, {
       ...opts,
-      chamfer: { radius: def.shape === "soft" ? 12 : 4 },
+      chamfer: { radius: Math.min(16, def.radius * 0.45) },
+    });
+  } else if (def.shape === "rect" || kind === "brick" || kind === "worry") {
+    body = Bodies.rectangle(x, y, def.radius * 1.7, def.radius * 1.1, {
+      ...opts,
+      chamfer: { radius: 4 },
     });
   } else if (def.shape === "hex") {
     body = Bodies.polygon(x, y, 6, def.radius, opts);

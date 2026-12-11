@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
 import {
   HS_KEY,
   OBJECT_DEFS,
@@ -50,6 +59,7 @@ import {
   World,
   clamp,
   haptic,
+  inkOn,
   makeBody,
   roundRect,
   shade,
@@ -106,6 +116,22 @@ function rollYeetsTodayIfNeeded(score: ScoreState, dayRef: { current: string }) 
   if (dayRef.current !== today) {
     dayRef.current = today;
     score.yeetsToday = 0;
+  }
+}
+
+function trapTab(e: ReactKeyboardEvent<HTMLElement>) {
+  if (e.key !== "Tab") return;
+  const items = [...e.currentTarget.querySelectorAll<HTMLElement>("a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)")];
+  if (items.length === 0) return;
+  const first = items[0];
+  const last = items[items.length - 1];
+  const active = document.activeElement;
+  if (e.shiftKey && active === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && active === last) {
+    e.preventDefault();
+    first.focus();
   }
 }
 
@@ -247,6 +273,7 @@ export function YeetGame() {
   }, []);
 
   useEffect(() => {
+    if (settings.reducedMotion) return;
     if (settings.mode !== "zen" && settings.mode !== "soft") return;
     let id = 0;
     const tick = () => {
@@ -255,7 +282,7 @@ export function YeetGame() {
     };
     id = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(id);
-  }, [settings.mode]);
+  }, [settings.mode, settings.reducedMotion]);
 
   useEffect(() => {
     if (!started || !settings.sessionMinutes) {
@@ -643,7 +670,10 @@ export function YeetGame() {
       canvas.height = Math.floor(h * dpr);
       canvas.style.width = `${w}px`;
       canvas.style.height = `${h}px`;
-      for (const b of floorBodiesRef.current) World.remove(engine.world, b);
+      for (const b of floorBodiesRef.current) {
+        World.remove(engine.world, b);
+        metaRef.current.delete(b.id);
+      }
       const thick = 80;
       const wallOpts = { isStatic: true, friction: 0.4, restitution: 0.2, label: "wall" };
       const floor = Bodies.rectangle(w / 2, h + thick / 2 - 4, w + 200, thick, wallOpts);
@@ -807,7 +837,7 @@ export function YeetGame() {
         }
       }
       const text = meta.label || def.glyph;
-      ctx.fillStyle = "rgba(0,0,0,0.55)";
+      ctx.fillStyle = inkOn(def.color);
       ctx.font = `700 ${Math.floor(def.radius * (meta.label ? 0.42 : 0.9))}px system-ui,sans-serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -851,9 +881,18 @@ export function YeetGame() {
             body.position.y < z.y + z.h / 2
           ) {
             if (z.kind === "sticky") Body.setVelocity(body, { x: body.velocity.x * 0.92, y: body.velocity.y * 0.92 });
-            else if (z.kind === "ice") Body.setVelocity(body, { x: body.velocity.x * 1.01, y: body.velocity.y * 0.995 });
-            else if (z.kind === "bounce" && body.velocity.y > 0.5)
-              Body.setVelocity(body, { x: body.velocity.x, y: -Math.abs(body.velocity.y) * 1.15 });
+            else if (z.kind === "ice") {
+              // A per-frame boost with no cap runs away and blows the simulation up.
+              const speed = Math.hypot(body.velocity.x, body.velocity.y);
+              if (speed < 16) {
+                Body.setVelocity(body, { x: body.velocity.x * 1.008, y: body.velocity.y * 0.998 });
+              }
+            } else if (z.kind === "bounce" && body.velocity.y > 0.5) {
+              Body.setVelocity(body, {
+                x: body.velocity.x,
+                y: Math.max(-18, -Math.abs(body.velocity.y) * 1.08),
+              });
+            }
           }
         }
         if (meta.yeeted) {
@@ -940,7 +979,7 @@ export function YeetGame() {
         ctx.fillStyle = z.kind === "sticky" ? "rgba(74,222,128,0.12)" : z.kind === "ice" ? "rgba(125,211,252,0.12)" : "rgba(251,191,36,0.12)";
         roundRect(ctx, z.x - z.w / 2, z.y - z.h / 2, z.w, z.h, 8);
         ctx.fill();
-        ctx.fillStyle = "rgba(238,240,244,0.35)";
+        ctx.fillStyle = "rgba(238,240,244,0.82)";
         ctx.font = "600 10px system-ui,sans-serif";
         ctx.textAlign = "center";
         ctx.fillText(z.kind, z.x, z.y + 3);
@@ -956,7 +995,7 @@ export function YeetGame() {
           ctx.moveTo(gx, ch * 0.12);
           ctx.lineTo(gx, ch - 28);
           ctx.stroke();
-          ctx.fillStyle = "rgba(238,240,244,0.2)";
+          ctx.fillStyle = "rgba(238,240,244,0.72)";
           ctx.font = "600 11px system-ui,sans-serif";
           ctx.textAlign = "left";
           ctx.fillText(`${m}m`, gx + 4, ch * 0.12 + 12);
@@ -990,7 +1029,7 @@ export function YeetGame() {
         const dy = body.position.y - curY;
         let px = body.position.x;
         let py = body.position.y;
-        let vx = dx * 0.18 * powerRef.current;
+        const vx = dx * 0.18 * powerRef.current;
         let vy = dy * 0.18 * powerRef.current;
         ctx.fillStyle = "rgba(238,240,244,0.5)";
         for (let i = 0; i < 16; i++) {
@@ -1105,8 +1144,24 @@ export function YeetGame() {
   }, [applyYeet]);
 
   useEffect(() => {
+    const typingTarget = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+    };
     const down = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSettingsOpen(false);
+        setShareOpen(false);
+        setEnoughOpen(false);
+        return;
+      }
+      // Shortcuts must not fire while typing a stamp, or behind an open dialog.
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (typingTarget(e.target)) return;
+      if (document.querySelector("[data-yeet-dialog]")) return;
       keysRef.current[e.key] = true;
+      if (e.repeat) return;
       if (e.code === "Space") {
         e.preventDefault();
         unlockAudio();
@@ -1166,17 +1221,21 @@ export function YeetGame() {
   };
 
   const compact = settings.compactHud;
-  const breathScale = 0.85 + Math.sin(breathPhase * Math.PI * 2) * 0.12;
+  const dialogOpen = settingsOpen || shareOpen || enoughOpen;
+  const breathScale = settings.reducedMotion ? 1 : 0.85 + Math.sin(breathPhase * Math.PI * 2) * 0.12;
 
   return (
     <div className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-bg text-fg" style={{ ["--color-accent" as string]: theme.accent } as CSSProperties}>
-      <header className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-2 sm:p-4 ${compact ? "opacity-90" : ""}`}>
+      <a className="skip-link" href="#yeet-controls">Skip to controls</a>
+      <header inert={dialogOpen || undefined} className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-2 sm:p-4 ${compact ? "opacity-90" : ""}`}>
         <div className="pointer-events-auto min-w-0 max-w-[46%] rounded-xl border border-border bg-surface/90 px-2.5 py-1.5 backdrop-blur-md sm:px-4 sm:py-2">
           <div className="flex items-baseline gap-2">
             <h1 className="text-base font-semibold tracking-tight sm:text-xl">YEET</h1>
             <span className="hidden text-xs text-muted sm:inline">v{YEET_VERSION}</span>
           </div>
-          {!compact && <p className="mt-0.5 truncate text-[10px] text-subtle sm:text-xs">{hint}</p>}
+          {!compact && (
+            <p className="mt-0.5 truncate text-[10px] text-subtle sm:text-xs" aria-live="polite">{hint}</p>
+          )}
         </div>
         <div className="pointer-events-auto flex flex-col items-end gap-1">
           <div className={`grid gap-1 ${compact ? "grid-cols-2" : "grid-cols-2 sm:flex"}`}>
@@ -1190,10 +1249,10 @@ export function YeetGame() {
             )}
           </div>
           <div className="flex gap-1">
-            <button type="button" className="rounded-lg border border-border bg-surface/90 px-2 py-1 text-[10px] text-muted hover:text-fg" onClick={() => { unlockAudio(); patchSettings({ muted: !settings.muted }); if (settings.muted) playSfx("ui"); }}>
+            <button type="button" className="min-h-8 rounded-lg border border-border bg-surface/90 px-2 py-1 text-[10px] text-muted hover:text-fg" aria-pressed={settings.muted} onClick={() => { unlockAudio(); patchSettings({ muted: !settings.muted }); if (settings.muted) playSfx("ui"); }}>
               {settings.muted ? "Muted" : "Sound"}
             </button>
-            <button type="button" className="rounded-lg border border-border bg-surface/90 px-2 py-1 text-[10px] text-muted hover:text-fg" onClick={() => { playSfx("ui"); setSettingsOpen(true); }}>
+            <button type="button" className="min-h-8 rounded-lg border border-border bg-surface/90 px-2 py-1 text-[10px] text-muted hover:text-fg" aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => { playSfx("ui"); setSettingsOpen(true); }}>
               Menu
             </button>
           </div>
@@ -1212,7 +1271,7 @@ export function YeetGame() {
                 </div>
                 <p className="shrink-0 font-mono text-xs font-semibold tabular-nums text-score">{formatProgress(currentMission, missionCurrent)}</p>
               </div>
-              <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-border">
+              <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-border" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(missionPct * 100)} aria-label={currentMission.title}>
                 <div className="h-full rounded-full bg-accent" style={{ width: `${missionPct * 100}%` }} />
               </div>
             </div>
@@ -1222,7 +1281,7 @@ export function YeetGame() {
                   <p className="truncate text-[11px] text-muted"><span className="font-medium text-fg">Daily:</span> {daily.title}</p>
                   <p className="font-mono text-[10px] tabular-nums text-subtle">{formatProgress(daily, dailyCurrent)}</p>
                 </div>
-                <div className="mt-1 h-1 overflow-hidden rounded-full bg-border">
+                <div className="mt-1 h-1 overflow-hidden rounded-full bg-border" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(dailyPct * 100)} aria-label={daily.title}>
                   <div className="h-full rounded-full bg-accent/70" style={{ width: `${dailyPct * 100}%` }} />
                 </div>
               </div>
@@ -1233,30 +1292,30 @@ export function YeetGame() {
 
       {missionBanner && (
         <div className="pointer-events-none absolute inset-x-0 top-[10rem] z-30 flex justify-center px-3">
-          <div className="rounded-full border border-accent/40 bg-accent/15 px-4 py-1.5 text-xs font-semibold text-accent backdrop-blur-md">{missionBanner}</div>
+          <div className="rounded-full border border-accent/40 bg-accent/15 px-4 py-1.5 text-xs font-semibold text-accent backdrop-blur-md" role="status">{missionBanner}</div>
         </div>
       )}
 
       {(settings.mode === "soft" || settings.mode === "zen") && started && (
-        <div className="pointer-events-none absolute bottom-[11.5rem] left-3 z-10 sm:bottom-[10rem]">
+        <div className="pointer-events-none absolute bottom-[11.5rem] left-3 z-10 sm:bottom-[10rem]" aria-hidden="true">
           <div className="h-12 w-12 rounded-full border border-accent/40 bg-accent/10" style={{ transform: `scale(${breathScale})` }} title="Breathe with the ring" />
         </div>
       )}
 
       {sessionLeft !== null && (
-        <div className="pointer-events-none absolute bottom-[11.5rem] right-3 z-10 rounded-lg border border-border bg-surface/90 px-2 py-1 font-mono text-[10px] tabular-nums text-muted sm:bottom-[10rem]">
+        <div role="timer" className="pointer-events-none absolute bottom-[11.5rem] right-3 z-10 rounded-lg border border-border bg-surface/90 px-2 py-1 font-mono text-[10px] tabular-nums text-muted sm:bottom-[10rem]" aria-label={`Session time left, ${Math.ceil(sessionLeft / 1000)} seconds`}>
           {Math.ceil(sessionLeft / 1000)}s
         </div>
       )}
 
-      <div ref={wrapRef} className="relative min-h-0 flex-1 touch-none">
-        <canvas ref={canvasRef} className="absolute inset-0 h-full w-full touch-none" style={{ touchAction: "none" }} />
+      <div ref={wrapRef} inert={dialogOpen || undefined} className="relative min-h-0 flex-1 touch-none">
+        <canvas ref={canvasRef} className="absolute inset-0 h-full w-full touch-none" style={{ touchAction: "none" }} aria-label="Physics playground. Drag an object to sling it, or use the YEET button." />
         {!started && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-bg/50 p-4">
-            <div className="pointer-events-auto max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-border bg-surface px-5 py-6 text-center shadow-2xl">
+            <div role="dialog" aria-modal="true" aria-labelledby="yeet-start-title" data-yeet-dialog className="pointer-events-auto max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-border bg-surface px-5 py-6 text-center shadow-2xl" onKeyDown={trapTab}>
               <p className="text-xs font-medium uppercase tracking-[0.2em] text-accent">yeet.grok.me</p>
               <p className="mt-1 font-mono text-[10px] tabular-nums text-subtle">v{YEET_VERSION}</p>
-              <h2 className="mt-2 text-2xl font-semibold tracking-tight">In-Timeline stress dump</h2>
+              <h2 id="yeet-start-title" className="mt-2 text-2xl font-semibold tracking-tight">In-Timeline stress dump</h2>
               <p className="mt-2 text-sm leading-relaxed text-muted">
                 Spawn worries, memes, slime, and glass. Slingshot them into sticky floors, ice, and bounce pads. Soft soothes; chaos thrash-clears.
               </p>
@@ -1274,22 +1333,22 @@ export function YeetGame() {
                   <span className="font-medium text-accent">Now: </span>{currentMission.title} - {currentMission.blurb}
                 </p>
               )}
-              <button type="button" onClick={beginPlay} className="mt-4 w-full rounded-xl bg-accent px-4 py-3 text-sm font-semibold text-accent-fg active:scale-[0.98]">Start yeeting</button>
+              <button type="button" autoFocus onClick={beginPlay} className="mt-4 w-full rounded-xl bg-accent px-4 py-3 text-sm font-semibold text-accent-fg active:scale-[0.98]">Start yeeting</button>
             </div>
           </div>
         )}
       </div>
 
-      <footer className="z-20 border-t border-border bg-surface/95 px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-md sm:px-4 sm:pt-3">
+      <footer id="yeet-controls" inert={dialogOpen || undefined} className="z-20 border-t border-border bg-surface/95 px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-md sm:px-4 sm:pt-3">
         <div className="mx-auto flex max-w-3xl flex-col gap-2 sm:gap-3">
           <div className="flex gap-1.5 overflow-x-auto pb-0.5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {OBJECT_DEFS.map((def) => {
               const active = selected === def.id;
               return (
-                <button key={def.id} type="button" onClick={() => { setSelected(def.id); playSfx("ui", 0.5); }}
-                  className={`flex min-w-[3.6rem] shrink-0 flex-col items-center gap-0.5 rounded-xl border px-1.5 py-1.5 sm:min-w-[4.1rem] ${active ? "border-accent bg-accent/10 text-fg" : "border-border bg-surface-2 text-muted"}`}>
-                  <span className="flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-black/70"
-                    style={{ background: `radial-gradient(circle at 30% 30%, ${def.rim}, ${def.color})` }}>{def.glyph}</span>
+                <button key={def.id} type="button" aria-pressed={active} onClick={() => { setSelected(def.id); playSfx("ui", 0.5); }}
+                  className={`flex min-h-11 min-w-[3.6rem] shrink-0 flex-col items-center gap-0.5 rounded-xl border px-1.5 py-1.5 sm:min-w-[4.1rem] ${active ? "border-accent bg-accent/10 text-fg" : "border-border bg-surface-2 text-muted"}`}>
+                  <span className="flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold"
+                    style={{ background: `radial-gradient(circle at 30% 30%, ${def.rim}, ${def.color})`, color: inkOn(def.color) }}>{def.glyph}</span>
                   <span className="text-[9px] font-medium">{def.label}</span>
                 </button>
               );
@@ -1311,31 +1370,31 @@ export function YeetGame() {
           )}
           <div className="flex items-center justify-between text-[10px] text-subtle">
             <span>{bodyCount} objs / zen {score.zen} / today {journal.yeets} yeets</span>
-            <button type="button" className="text-muted hover:text-fg" onClick={enoughForToday}>Enough for today</button>
+            <button type="button" className="min-h-6 rounded px-1 text-muted hover:text-fg" onClick={enoughForToday}>Enough for today</button>
           </div>
         </div>
       </footer>
 
       {settingsOpen && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-3 sm:items-center" onClick={() => setSettingsOpen(false)}>
-          <div className="max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-border bg-surface p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-3 sm:items-center" data-yeet-dialog onClick={() => setSettingsOpen(false)}>
+          <div role="dialog" aria-modal="true" aria-labelledby="yeet-menu-title" className="max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-border bg-surface p-4 shadow-2xl" onClick={(e) => e.stopPropagation()} onKeyDown={trapTab}>
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold">Menu</h3>
-              <button type="button" className="rounded-lg border border-border px-2 py-1 text-xs text-muted" onClick={() => setSettingsOpen(false)}>Close</button>
+              <h3 id="yeet-menu-title" className="text-base font-semibold">Menu</h3>
+              <button type="button" autoFocus className="min-h-8 rounded-lg border border-border px-2 py-1 text-xs text-muted" onClick={() => setSettingsOpen(false)}>Close</button>
             </div>
             <Section title="Mode">
               <div className="grid grid-cols-2 gap-2">
                 {(["soft", "zen", "chaos", "freeplay"] as PlayMode[]).map((m) => (
-                  <button key={m} type="button" onClick={() => { playSfx("ui"); patchSettings({ mode: m, showChallenges: m !== "freeplay", asmr: m === "soft" || m === "zen" ? true : settings.asmr }); }}
-                    className={`rounded-xl border px-3 py-2 text-left text-xs capitalize ${settings.mode === m ? "border-accent bg-accent/10 text-fg" : "border-border text-muted"}`}>{m}</button>
+                  <button key={m} type="button" aria-pressed={settings.mode === m} onClick={() => { playSfx("ui"); patchSettings({ mode: m, showChallenges: m !== "freeplay", asmr: m === "soft" || m === "zen" ? true : settings.asmr }); }}
+                    className={`min-h-11 rounded-xl border px-3 py-2 text-left text-xs capitalize ${settings.mode === m ? "border-accent bg-accent/10 text-fg" : "border-border text-muted"}`}>{m}</button>
                 ))}
               </div>
             </Section>
             <Section title="Theme">
               <div className="flex flex-wrap gap-2">
                 {THEMES.map((t) => (
-                  <button key={t.id} type="button" onClick={() => patchSettings({ theme: t.id })}
-                    className={`rounded-full border px-3 py-1.5 text-xs ${settings.theme === t.id ? "border-accent text-fg" : "border-border text-muted"}`}>{t.label}</button>
+                  <button key={t.id} type="button" aria-pressed={settings.theme === t.id} onClick={() => patchSettings({ theme: t.id })}
+                    className={`min-h-8 rounded-full border px-3 py-1.5 text-xs ${settings.theme === t.id ? "border-accent text-fg" : "border-border text-muted"}`}>{t.label}</button>
                 ))}
               </div>
             </Section>
@@ -1343,7 +1402,7 @@ export function YeetGame() {
               <Toggle label="ASMR pack" on={settings.asmr} onChange={(v) => patchSettings({ asmr: v })} />
               <Toggle label="Ambient drone" on={settings.ambient} onChange={(v) => patchSettings({ ambient: v })} />
               <label className="mt-2 flex flex-col gap-1 text-xs text-muted">Volume
-                <input type="range" min={0} max={1} step={0.05} value={settings.volume} onChange={(e) => patchSettings({ volume: Number(e.target.value) })} className="accent-accent" />
+                <input type="range" min={0} max={1} step={0.05} value={settings.volume} aria-valuemin={0} aria-valuemax={1} aria-valuenow={settings.volume} aria-valuetext={`${Math.round(settings.volume * 100)} percent`} onChange={(e) => patchSettings({ volume: Number(e.target.value) })} className="accent-accent" />
               </label>
             </Section>
             <Section title="Comfort">
@@ -1355,15 +1414,15 @@ export function YeetGame() {
               <Toggle label="Keyboard aim hints" on={settings.keyboardHints} onChange={(v) => patchSettings({ keyboardHints: v })} />
             </Section>
             <Section title="Session wind-down">
-              <div className="flex gap-2">
+              <div className="flex gap-2" role="group" aria-label="Session length">
                 {([0, 2, 5] as const).map((m) => (
-                  <button key={m} type="button" onClick={() => patchSettings({ sessionMinutes: m })}
-                    className={`rounded-xl border px-3 py-2 text-xs ${settings.sessionMinutes === m ? "border-accent bg-accent/10" : "border-border text-muted"}`}>{m === 0 ? "Off" : `${m} min`}</button>
+                  <button key={m} type="button" aria-pressed={settings.sessionMinutes === m} onClick={() => patchSettings({ sessionMinutes: m })}
+                    className={`min-h-11 rounded-xl border px-3 py-2 text-xs ${settings.sessionMinutes === m ? "border-accent bg-accent/10" : "border-border text-muted"}`}>{m === 0 ? "Off" : `${m} min`}</button>
                 ))}
               </div>
             </Section>
             <Section title="Stamp text">
-              <input value={settings.stampText} maxLength={8} onChange={(e) => patchSettings({ stampText: e.target.value })}
+              <input id="stamp-text" aria-label="Stamp text" value={settings.stampText} maxLength={8} onChange={(e) => patchSettings({ stampText: e.target.value })}
                 className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-fg outline-none focus:border-accent" placeholder="YEET" />
             </Section>
             <Section title="Today">
@@ -1379,13 +1438,13 @@ export function YeetGame() {
       )}
 
       {shareOpen && shareDataUrl && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 sm:items-center" onClick={() => setShareOpen(false)}>
-          <div className="w-full max-w-md rounded-2xl border border-border bg-surface p-4" onClick={(e) => e.stopPropagation()}>
-            <div className="flex justify-between"><h3 className="font-semibold">Share card</h3>
-              <button type="button" className="text-xs text-muted" onClick={() => setShareOpen(false)}>Close</button></div>
-            <img src={shareDataUrl} alt="Yeet card" className="mt-3 w-full rounded-xl border border-border" />
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 sm:items-center" data-yeet-dialog onClick={() => setShareOpen(false)}>
+          <div role="dialog" aria-modal="true" aria-labelledby="yeet-share-title" className="w-full max-w-md rounded-2xl border border-border bg-surface p-4" onClick={(e) => e.stopPropagation()} onKeyDown={trapTab}>
+            <div className="flex justify-between"><h3 id="yeet-share-title" className="font-semibold">Share card</h3>
+              <button type="button" autoFocus className="min-h-8 px-2 text-xs text-muted" onClick={() => setShareOpen(false)}>Close</button></div>
+            <img src={shareDataUrl} alt="Share card with yeet, zen, chaos, and distance scores" className="mt-3 w-full rounded-xl border border-border" />
             <div className="mt-3 flex gap-2">
-              <a href={shareDataUrl} download="yeet-card.png" className="flex min-h-11 flex-1 items-center justify-center rounded-xl bg-accent text-sm font-semibold text-accent-fg">Download</a>
+              <a href={shareDataUrl} download="yeet-card.png" className="flex min-h-11 flex-1 items-center justify-center rounded-xl bg-accent text-sm font-semibold text-accent-fg">Download card</a>
               <button type="button" className="min-h-11 flex-1 rounded-xl border border-border text-sm" onClick={async () => {
                 const text = `YEET stress dump - zen ${score.zen}, chaos ${score.chaos}, calm ${score.bestCalmStreak}, challenges ${missionProg.completed}. yeet.grok.me`;
                 try { await navigator.clipboard.writeText(text); setHint("Stats copied"); } catch { setHint(text); }
@@ -1396,13 +1455,13 @@ export function YeetGame() {
       )}
 
       {enoughOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-border bg-surface p-6 text-center">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" data-yeet-dialog>
+          <div role="dialog" aria-modal="true" aria-labelledby="yeet-enough-title" className="w-full max-w-sm rounded-2xl border border-border bg-surface p-6 text-center" onKeyDown={trapTab}>
             <p className="text-xs uppercase tracking-[0.2em] text-accent">Session close</p>
-            <h3 className="mt-2 text-xl font-semibold">Enough for today</h3>
+            <h3 id="yeet-enough-title" className="mt-2 text-xl font-semibold">Enough for today</h3>
             <p className="mt-2 text-sm text-muted">You yeeted {journal.yeets} things today, flushed {journal.flushes} boards, and cleared {journal.challenges} challenges. That counts.</p>
             <div className="mt-4 flex flex-col gap-2">
-              <button type="button" className="min-h-11 rounded-xl bg-accent font-semibold text-accent-fg" onClick={() => { captureShare(); setEnoughOpen(false); }}>Share a quiet win</button>
+              <button type="button" autoFocus className="min-h-11 rounded-xl bg-accent font-semibold text-accent-fg" onClick={() => { captureShare(); setEnoughOpen(false); }}>Share a quiet win</button>
               <button type="button" className="min-h-11 rounded-xl border border-border text-sm text-muted" onClick={() => setEnoughOpen(false)}>Keep playing</button>
             </div>
           </div>
@@ -1423,8 +1482,8 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 
 function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange: (v: boolean) => void }) {
   return (
-    <button type="button" onClick={() => { playSfx("ui", 0.4); onChange(!on); }}
-      className="mt-1 flex w-full items-center justify-between rounded-xl border border-border px-3 py-2 text-left text-xs">
+    <button type="button" aria-pressed={on} onClick={() => { playSfx("ui", 0.4); onChange(!on); }}
+      className="mt-1 flex min-h-11 w-full items-center justify-between rounded-xl border border-border px-3 py-2 text-left text-xs">
       <span className="text-fg">{label}</span>
       <span className={on ? "text-accent" : "text-subtle"}>{on ? "On" : "Off"}</span>
     </button>
@@ -1444,7 +1503,7 @@ function SliderField({ label, value, min, max, step, onChange }: { label: string
   return (
     <label className="flex flex-col gap-0.5 rounded-xl border border-border bg-surface-2 px-2 py-1.5">
       <span className="flex justify-between text-[9px] font-medium text-muted">{label}<span className="font-mono tabular-nums text-fg">{value.toFixed(2)}</span></span>
-      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} className="h-1.5 w-full appearance-none rounded-full bg-border accent-accent" />
+      <input type="range" min={min} max={max} step={step} value={value} aria-valuemin={min} aria-valuemax={max} aria-valuenow={value} aria-valuetext={value.toFixed(2)} onChange={(e) => onChange(Number(e.target.value))} className="h-6 w-full accent-accent" />
     </label>
   );
 }
