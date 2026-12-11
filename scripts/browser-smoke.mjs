@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
  * Lightweight headless load + screenshot for http://127.0.0.1:8080 (or argv URL).
- * Does not try to "play" the app - just proves the page loads and captures a PNG
- * the agent can Read. Exit 0 on success, 1 on navigation failure, 2 if console errors.
+ * Does not try to play the app. Proves the page loads and writes a PNG.
+ * Exit 0 on success, 1 on navigation failure, 2 if console errors.
  *
- * Screenshots default under /workspace/screenshots/ (never /tmp) so they live on
- * the workspace volume and stay readable by agent tools.
+ * Screenshots default under /workspace/screenshots/ (never /tmp) so they stay
+ * on the workspace volume.
  */
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -59,12 +59,11 @@ try {
     ),
   );
 
-  if (status >= 400 || status === 0) process.exit(1);
-  if (pageErrors.length || consoleErrors.length) process.exit(2);
-  process.exit(0);
+  if (status >= 400 || status === 0) process.exitCode = 1;
+  else if (pageErrors.length || consoleErrors.length) process.exitCode = 2;
 } catch (err) {
   console.error(JSON.stringify({ ok: false, url, error: String(err?.message || err) }, null, 2));
-  process.exit(1);
+  process.exitCode = 1;
 } finally {
   await browser.close();
 }

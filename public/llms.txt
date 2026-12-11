@@ -1,7 +1,7 @@
 # YEET
 # https://yeet.grok.me
 
-> Version 1.0.0
+> Version 1.0.1
 
 YEET is a 2D physics stress-reliever playground for the Timeline.
 Slingshot worries, memes, slime, and glass. Modes: Soft, Zen, Chaos, Freeplay.
@@ -10,4 +10,4 @@ Not a social network. Not a tracker.
 
 Canonical URL: https://yeet.grok.me
 Source: https://github.com/Pitchfork-and-Torch/yeet-grok-me
-Reviewed: 2026-09-07
+Reviewed: 2026-12-10
