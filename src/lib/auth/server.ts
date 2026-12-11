@@ -6,10 +6,13 @@
  *
  * The app runs its own Better Auth at `/api/auth/*`, so the session cookie stays
  * on this app's own origin. Sign-in federates to the shared **Grok auth broker**
- * (`GROK_AUTH_ISSUER`) via the `genericOAuth` plugin - the broker brokers the
- * upstream sign-in methods (Google, X, ...) and holds their shared secrets; this
- * app only holds its own client id/secret and names the upstream it wants via
- * each provider's `idp` hint.
+ * (`GROK_AUTH_ISSUER`) via the `genericOAuth` plugin. In Better Auth 1.7 that
+ * plugin is a normal social provider: sign-in is `signIn.social`, and the
+ * library completes login at `/api/auth/callback/<providerId>`. This app still
+ * sends the older `/api/auth/oauth2/callback/<providerId>` redirect (the URL
+ * already registered with the provider) and forwards that request to the new
+ * handler. The broker holds the upstream secrets; this app only holds its own
+ * client id/secret and names the upstream it wants via each provider's `idp` hint.
  *
  * Tri-mode:
  * - Deployed: the deployer injects a per-app `GROK_AUTH_*` + `BETTER_AUTH_URL`
@@ -28,7 +31,7 @@
  * components read the user via `@/lib/auth/use-current-user`; server functions get
  * a verified id via `@/lib/auth/middleware`.
  */
-import { betterAuth } from "better-auth";
+import { betterAuth, type BetterAuthPlugin } from "better-auth";
 import { bearer, genericOAuth } from "better-auth/plugins";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
 import { getCookie } from "@tanstack/react-start/server";
@@ -88,7 +91,8 @@ export const authConfigured =
 // a dynamic `*.grok-sandbox.com` host), so we hand Better Auth a dynamic baseURL:
 // it derives the origin per-request from the (proxied) host, validated against the
 // preview allowlist, which makes the OAuth `redirect_uri` the concrete preview URL
-// the broker's preview client accepts.
+// the broker's preview client accepts. The path stays
+// `/api/auth/oauth2/callback/<providerId>` (see `legacyOAuthCallbackPlugin`).
 const explicitBaseURL = env("BETTER_AUTH_URL");
 // Explicit `string[]` (not a readonly tuple) - Better Auth's DynamicBaseURLConfig
 // requires a mutable `allowedHosts: string[]`.
@@ -101,10 +105,21 @@ const LOCAL_DEV_ORIGINS: string[] = [
   "http://127.0.0.1:8080",
   "http://[::1]:8080",
 ];
+// Better Auth 1.7 matches the Host header, port included, against allowedHosts.
+// `127.0.0.1` does not match `127.0.0.1:8080`, and a miss falls back to
+// localhost, which would send the OAuth redirect to a different origin.
+const LOCAL_DEV_HOSTS: string[] = [
+  "localhost",
+  "127.0.0.1",
+  "[::1]",
+  "localhost:8080",
+  "127.0.0.1:8080",
+  "[::1]:8080",
+];
 const baseURL = explicitBaseURL ?? {
   // Include loopback hosts so dynamic baseURL resolves for local email/password
   // (not only the preview wildcard).
-  allowedHosts: [...previewAllowedHosts, "localhost", "127.0.0.1", "[::1]"],
+  allowedHosts: [...previewAllowedHosts, ...LOCAL_DEV_HOSTS],
   // `auto` → trust both http:// and https:// expansions of allowedHosts
   // (preview is https; local dev is http).
   protocol: "auto" as const,
@@ -155,19 +170,78 @@ const grokOAuthPlugin = authConfigured
         clientSecret: grokClientSecret as string,
         // Prefer static endpoints over `discoveryUrl` so initiating (and
         // completing) OAuth does not wait on a broker discovery fetch.
+        // Without discovery, 1.7 treats the provider as plain OAuth and would
+        // key the account on `id`. The broker is OIDC and identifies the user
+        // by `sub`, which is what existing account rows already store.
         authorizationUrl: grokAuthorizationUrl,
         tokenUrl: grokTokenUrl,
         userInfoUrl: grokUserInfoUrl,
         scopes: ["openid", "profile", "email"],
+        // OAuth 2.1 default in 1.7. The popup forwards the PKCE cookie.
+        pkce: true,
+        // Keep sign-out on this app. Do not send the browser to the broker.
+        disableProviderLogout: true,
         // `prompt: "login"` forces the broker to re-authenticate against the
         // upstream on every sign-in instead of silently reusing an existing
         // broker session. Combined with the broker sending Google
         // `prompt=select_account`, the user always gets the account chooser
         // and can pick (or switch) which account to sign in with.
-        authorizationUrlParams: { idp, prompt: "login" },
+        prompt: "login",
+        authorizationUrlParams: { idp },
+        accountSubject: ({ profile }) => {
+          const subject = profile.sub ?? profile.id;
+          if (subject == null || String(subject) === "") {
+            throw new Error("Broker profile is missing a stable subject");
+          }
+          return String(subject);
+        },
       })),
     })
   : null;
+
+/**
+ * Better Auth 1.7 builds `redirect_uri` from `callbackPath` under the
+ * per-request base URL, and it serves the login on `/callback/:id`.
+ * Keep advertising `/oauth2/callback/:id` (what the provider already allows,
+ * including `https://*.grok-sandbox.com` and localhost) and forward that
+ * request to the new handler. Query string, method, and headers (including
+ * cookies) stay on the rewritten request.
+ */
+function legacyOAuthCallbackPlugin(): BetterAuthPlugin {
+  const providerIds = new Set(GROK_PROVIDERS.map((provider) => provider.providerId));
+  return {
+    id: "legacy-oauth-callback",
+    init(ctx) {
+      return {
+        context: {
+          socialProviders: ctx.socialProviders.map((provider) =>
+            providerIds.has(provider.id)
+              ? { ...provider, callbackPath: `/oauth2/callback/${provider.id}` }
+              : provider,
+          ),
+        },
+      };
+    },
+    async onRequest(request, ctx) {
+      let basePath = "/api/auth";
+      try {
+        if (ctx.baseURL) {
+          const path = new URL(ctx.baseURL).pathname.replace(/\/+$/, "");
+          if (path && path !== "/") basePath = path;
+        }
+      } catch {
+        basePath = "/api/auth";
+      }
+      const url = new URL(request.url);
+      const prefix = `${basePath}/oauth2/callback/`;
+      if (!url.pathname.startsWith(prefix)) return;
+      const id = url.pathname.slice(prefix.length).replace(/\/$/, "");
+      if (!id || id.includes("/")) return;
+      url.pathname = `${basePath}/callback/${id}`;
+      return { request: new Request(url, request) };
+    },
+  };
+}
 
 export const auth = betterAuth({
   baseURL,
@@ -229,6 +303,10 @@ export const auth = betterAuth({
     // One genericOAuth provider per upstream (when auth is on), all federating
     // to the broker with the SAME client and differing only by the `idp` hint.
     ...(grokOAuthPlugin ? [grokOAuthPlugin] : []),
+    // After generic OAuth so it can set callbackPath on those providers.
+    // Stays registered when providers are off so an old callback URL still
+    // reaches the 1.7 handler. TanStack cookie bridging stays last.
+    legacyOAuthCallbackPlugin(),
 
     // Accept `Authorization: Bearer <session-token>` as an alternative to the
     // cookie. Needed for the LIVE PREVIEW: the app runs in an embedded iframe

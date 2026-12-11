@@ -25,6 +25,21 @@ npm run build    # Vercel / Nitro output (skips SQL migrate if DATABASE_URL is u
 npm run typecheck
 ```
 
+## Sign-in
+
+Sign-in is optional. This app runs its own auth API at `/api/auth/*` and federates to the shared broker.
+
+Register these redirect URLs with the identity provider. Nothing needs to change there:
+
+- Google: `/api/auth/oauth2/callback/grok-google`
+- X: `/api/auth/oauth2/callback/grok-x`
+
+On the public site those are `https://yeet.grok.me/api/auth/oauth2/callback/grok-google` and `https://yeet.grok.me/api/auth/oauth2/callback/grok-x`. Live preview uses the same path on the preview host (`https://*.grok-sandbox.com/api/auth/oauth2/callback/...`). Localhost uses the same path.
+
+Better Auth 1.7 completes login at `/api/auth/callback/<providerId>`. This app still sends the older redirect URL above and forwards that request to the new handler.
+
+Accounts are stored by provider id plus the broker subject (`sub`). The existing auth tables do not need a new column for this upgrade.
+
 ## Deploy
 
 Production target is **Vercel** (Nitro `vercel` preset). Point a custom domain at the project:
