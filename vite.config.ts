@@ -128,6 +128,9 @@ export default defineConfig(({ command }) => ({
     host: "0.0.0.0",
     port: 8080,
     strictPort: true,
+    // Live preview arrives as https://*.grok-sandbox.com. Without this, Vite
+    // rejects that Host before the auth callback forwarder can run.
+    allowedHosts: [".grok-sandbox.com", "localhost", "127.0.0.1"],
   },
   resolve: { tsconfigPaths: true },
   plugins: [
